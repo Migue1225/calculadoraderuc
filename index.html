@@ -1,0 +1,205 @@
+import { useState, useCallback } from "react";
+
+const OLD_RUC_CROSS_REF = {
+  "00":"00","10":"01","11":"02","12":"03","13":"04","14":"05","15":"06",
+  "16":"07","17":"08","18":"09","19":"01","20":"02","21":"03","22":"04",
+  "23":"07","24":"08","25":"09","26":"02","27":"03","28":"04","29":"05",
+  "30":"06","31":"07","32":"08","33":"09","34":"01","35":"02","36":"03",
+  "37":"04","38":"05","39":"06","40":"07","41":"08","42":"09","43":"01",
+  "44":"02","45":"03","46":"04","47":"05","48":"06","49":"07",
+};
+
+function zfill(s, n) { return String(s).padStart(n, "0"); }
+
+// BUG FIX: dv2 recibe isOldRuc, NO siempre false
+function calcDigit(isOldRuc, ructb) {
+  let j = 2, nsuma = 0, oldRuc = isOldRuc;
+  for (let i = ructb.length - 1; i >= 0; i--) {
+    if (oldRuc && j === 12) { oldRuc = false; j -= 1; }
+    nsuma += j * parseInt(ructb[i], 10);
+    j++;
+  }
+  const r = nsuma % 11;
+  return r > 1 ? String(11 - r) : "0";
+}
+
+function calcDV(ructb, isOldRuc) {
+  const dv1 = calcDigit(isOldRuc, ructb);
+  const dv2 = calcDigit(isOldRuc, ructb + dv1); // CRÍTICO: mismo isOldRuc
+  return dv1 + dv2;
+}
+
+function calcularDV(ruc) {
+  const clean = ruc.trim().toUpperCase().replace(/\s+/g, "");
+  const parts = clean.split("-");
+
+  if (parts.length === 4 && parts[1] === "NT")
+    return { dv: "N/A", tipo: "NT" };
+
+  if (parts.length !== 3) return { dv: "ERR", tipo: "?" };
+
+  const [p1, p2, p3] = parts;
+
+  // Natural panameño
+  if (/^\d{1,2}$/.test(p1) && /^\d+$/.test(p2) && /^\d+$/.test(p3)) {
+    const ructb = ("5" + zfill(p1,2) + "00" + zfill(p2,3) + p3.slice(0,5).padStart(5,"0")).padStart(20,"0");
+    return { dv: calcDV(ructb, false), tipo: "N" };
+  }
+
+  // Extranjero Natural (E, PE, N)
+  const LETRAS = { E:{codigo:"5",valCode:"66"}, PE:{codigo:"75",valCode:"82"}, N:{codigo:"4",valCode:"92"} };
+  if (LETRAS[p1] && /^\d+$/.test(p2) && /^\d+$/.test(p3)) {
+    const { codigo, valCode } = LETRAS[p1];
+    const short = p2.length < 4;
+    const prefix = short ? ("5"+"00"+codigo.padEnd(2,"0")) : ("5"+valCode+codigo.padEnd(2,"0"));
+    const folio  = short ? zfill(p2,3) : zfill(p2,4);
+    const ructb  = (prefix + folio + p3.slice(0,5).padStart(5,"0")).padStart(20,"0");
+    return { dv: calcDV(ructb, false), tipo: "N" };
+  }
+
+  // Jurídica
+  if (/^\d+$/.test(p1) && /^\d+$/.test(p2) && /^\d+$/.test(p3)) {
+    const base = zfill(p1,10) + zfill(p2,4) + zfill(p3,6);
+    let isOldRuc = false;
+    let ructb = base;
+    if (base[3]==="0" && base[4]==="0" && base[5]<"5") {
+      isOldRuc = true;
+      const key = base.slice(5,7);
+      ructb = base.slice(0,5) + (OLD_RUC_CROSS_REF[key] ?? key) + base.slice(7);
+    }
+    return { dv: calcDV(ructb, isOldRuc), tipo: "J" };
+  }
+
+  return { dv: "ERR", tipo: "?" };
+}
+
+export default function DVCalculator() {
+  const [input,   setInput]   = useState("");
+  const [results, setResults] = useState([]);
+  const [copyMsg, setCopyMsg] = useState("📋 COPIAR TODO");
+
+  const calcular = useCallback(() => {
+    const lines = input.split("\n").map(l => l.trim()).filter(Boolean);
+    setResults(lines.map(line => {
+      const ruc = line.split(/\t|\s{2,}/)[0].trim();
+      const { dv, tipo } = calcularDV(ruc);
+      return { ruc, tipo, dv };
+    }));
+  }, [input]);
+
+  const copyAll = () => {
+    const tsv = results.map(r => `${r.tipo}\t${r.ruc}\t${r.dv}`).join("\n");
+    const el = document.createElement("textarea");
+    el.value = tsv;
+    el.style.cssText = "position:fixed;opacity:0;";
+    document.body.appendChild(el);
+    el.select();
+    document.execCommand("copy");
+    document.body.removeChild(el);
+    setCopyMsg("✓ COPIADO");
+    setTimeout(() => setCopyMsg("📋 COPIAR TODO"), 2000);
+  };
+
+  const MONO = "'Courier New', monospace";
+  const RED  = "#c8102e";
+
+  const BADGE = {
+    J:  { background: "#1a237e", color: "#fff" },
+    N:  { background: "#1b5e20", color: "#fff" },
+    NT: { background: "#4a1a00", color: "#ffb74d" },
+    "?":{ background: "#333",    color: "#fff" },
+  };
+
+  return (
+    <div style={{ fontFamily: MONO, background: "#0d0d0d", minHeight: "100vh", color: "#e8e8e8", padding: 24 }}>
+      <div style={{ maxWidth: 760, margin: "0 auto" }}>
+
+        <div style={{ borderBottom: `2px solid ${RED}`, paddingBottom: 14, marginBottom: 22 }}>
+          <div style={{ fontSize: 11, color: RED, letterSpacing: 4, marginBottom: 4 }}>DGI PANAMÁ · ALGORITMO OFICIAL</div>
+          <h1 style={{ margin: 0, fontSize: 26, fontWeight: 700, color: "#fff" }}>CALCULADORA DE DV</h1>
+          <div style={{ fontSize: 12, color: "#555", marginTop: 4 }}>
+            100% local · Sin internet · J = Jurídica · N = Natural · NT = verificar en DGI
+          </div>
+        </div>
+
+        <label style={{ fontSize: 11, color: RED, letterSpacing: 3, display: "block", marginBottom: 8 }}>
+          PEGA LOS RUC (uno por línea)
+        </label>
+        <textarea
+          value={input}
+          onChange={e => setInput(e.target.value)}
+          placeholder={"128856-1-382436\n8-776-1261\n16831-38-159113\n155768663-2-2025"}
+          style={{
+            width: "100%", height: 150, background: "#1a1a1a", border: "1px solid #333",
+            borderRadius: 4, color: "#e8e8e8", fontFamily: MONO, fontSize: 13,
+            padding: 12, resize: "vertical", outline: "none", boxSizing: "border-box",
+          }}
+        />
+
+        <button onClick={calcular} style={{
+          background: RED, color: "#fff", border: "none", padding: "11px 32px",
+          fontSize: 13, fontWeight: 700, letterSpacing: 2, cursor: "pointer",
+          borderRadius: 3, marginTop: 12, marginBottom: 24,
+        }}>
+          ▶ CALCULAR DV
+        </button>
+
+        {results.length > 0 && (
+          <div>
+            <div style={{ display: "flex", alignItems: "center", marginBottom: 12 }}>
+              <span style={{ fontSize: 12, color: "#4caf50" }}>
+                ✓ {results.filter(r => r.dv !== "N/A" && r.dv !== "ERR").length} calculados
+              </span>
+              {results.some(r => r.tipo === "NT") && (
+                <span style={{ fontSize: 12, color: "#ffb74d", marginLeft: 16 }}>
+                  ⚠ {results.filter(r => r.tipo === "NT").length} NT — verificar en DGI
+                </span>
+              )}
+              <button onClick={copyAll} style={{
+                marginLeft: "auto", background: copyMsg.includes("✓") ? "#2e7d32" : "#1e1e1e",
+                color: "#fff", border: "1px solid #333", padding: "7px 20px",
+                fontSize: 12, cursor: "pointer", borderRadius: 3, letterSpacing: 1, fontFamily: MONO,
+              }}>
+                {copyMsg}
+              </button>
+            </div>
+
+            <div style={{ border: "1px solid #222", borderRadius: 4, overflow: "hidden" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                <thead>
+                  <tr style={{ background: "#1a1a1a", borderBottom: "2px solid #2a2a2a" }}>
+                    {["TIPO","RUC","DV"].map((h,i) => (
+                      <th key={i} style={{
+                        padding: "10px 14px", textAlign: "center", color: RED,
+                        letterSpacing: 2, fontSize: 11, width: i===0?70:i===2?80:"auto",
+                      }}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {results.map((r, i) => (
+                    <tr key={i} style={{ borderBottom: "1px solid #1a1a1a", background: i%2===0?"#111":"#0d0d0d" }}>
+                      <td style={{ padding: "8px 14px", textAlign: "center" }}>
+                        <span style={{ ...(BADGE[r.tipo]||BADGE["?"]), borderRadius:3, padding:"2px 8px", fontSize:11, fontWeight:700, letterSpacing:1 }}>
+                          {r.tipo}
+                        </span>
+                      </td>
+                      <td style={{ padding: "8px 14px", color: "#999", fontSize: 12 }}>{r.ruc}</td>
+                      <td style={{ padding:"8px 14px", textAlign:"center", fontWeight:700, fontSize:18,
+                        color: r.dv==="N/A"?"#ffb74d":r.dv==="ERR"?"#f44336":"#4caf50" }}>
+                        {r.dv}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div style={{ fontSize: 11, color: "#444", marginTop: 10 }}>
+              COPIAR TODO exporta Tipo → RUC → DV separado por tabs, listo para Excel
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
